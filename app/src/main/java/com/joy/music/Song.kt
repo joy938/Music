@@ -4,6 +4,9 @@ import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
@@ -12,6 +15,9 @@ import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
 import android.widget.ImageView
+import java.util.Collections
+import java.util.concurrent.Executors
+import kotlin.math.abs
 
 data class Song(
     val id: Long,
@@ -73,23 +79,53 @@ object SongLoader {
 }
 
 object AlbumArtCache {
-    private val cache = LruCache<Long, Bitmap>(28)
-    private val noArt = HashSet<Long>()
+    private val cache = LruCache<Long, Bitmap>(32)
+    private val noArt = Collections.synchronizedSet(HashSet<Long>())
+    private val pool = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val palette = intArrayOf(
+        Color.parseColor("#059669"),
+        Color.parseColor("#0284C7"),
+        Color.parseColor("#7C3AED"),
+        Color.parseColor("#DB2777"),
+        Color.parseColor("#D97706"),
+        Color.parseColor("#0D9488")
+    )
 
-    fun loadInto(ctx: Context, song: Song, iv: ImageView, fallbackRes: Int) {
+    private fun makeBadgeBitmap(song: Song): Bitmap {
+        val size = 120
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val color = palette[abs(song.title.hashCode()) % palette.size]
+        canvas.drawColor(color)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = Color.WHITE
+            textSize = 58f
+            textAlign = Paint.Align.CENTER
+        }
+        val y = size / 2f - (paint.descent() + paint.ascent()) / 2f
+        canvas.drawText("♫", size / 2f, y, paint)
+        return bmp
+    }
+
+    fun loadInto(ctx: Context, song: Song, iv: ImageView, @Suppress("UNUSED_PARAMETER") fallbackRes: Int) {
         iv.tag = song.id
         val cached = cache.get(song.id)
         if (cached != null) {
             iv.setImageBitmap(cached)
             return
         }
-        iv.setImageResource(fallbackRes)
+        val badge = makeBadgeBitmap(song)
+        iv.setImageBitmap(badge)
         if (noArt.contains(song.id)) return
 
-        Thread {
+        pool.execute {
             var bmp: Bitmap? = null
-            if (song.albumId > 0L) {
+            try {
+                bmp = ctx.contentResolver.loadThumbnail(song.uri, Size(140, 140), null)
+            } catch (_: Exception) {
+            }
+            if (bmp == null && song.albumId > 0L) {
                 try {
                     val albUri = ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, song.albumId)
                     bmp = ctx.contentResolver.loadThumbnail(albUri, Size(140, 140), null)
@@ -119,7 +155,8 @@ object AlbumArtCache {
                 }
             } else {
                 noArt.add(song.id)
+                cache.put(song.id, badge)
             }
-        }.start()
+        }
     }
 }

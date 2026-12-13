@@ -13,13 +13,17 @@ import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 
 class MusicService : Service() {
 
@@ -28,9 +32,9 @@ class MusicService : Service() {
         const val ACTION_NEXT = "com.joy.music.NEXT"
         const val ACTION_PREV = "com.joy.music.PREV"
         const val ACTION_STOP = "com.joy.music.STOP"
-        private const val CHANNEL_ID = "music_player_channel"
+        private const val CHANNEL_ID = "music_player_lock_ch"
         private const val NOTIF_ID = 2026
-        private const val PAUSE_TIMEOUT_MS = 10 * 60 * 1000L // 10 minutes
+        private const val PAUSE_TIMEOUT_MS = 10 * 60 * 1000L
         private const val PREFS_NAME = "music_prefs"
         private const val KEY_LAST_ID = "last_song_id"
         private const val KEY_LAST_POS = "last_song_pos"
@@ -44,6 +48,7 @@ class MusicService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
     private var noisyReceiverRegistered = false
+    private var mediaSession: MediaSession? = null
 
     private val audioManager by lazy {
         getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -56,13 +61,11 @@ class MusicService : Service() {
     var repeatMode: Int = 0 // 0 = off, 1 = all, 2 = one
     var playbackSpeed: Float = 1.0f
 
-    // Built-in optional sleep timer (in seconds remaining, 0 = off)
     var sleepSecondsLeft: Int = 0
         private set
 
     var onStateChanged: (() -> Unit)? = null
 
-    // Auto-dismiss notification after 10 minutes of pause
     private val autoDismissRunnable = Runnable {
         if (!isPlaying()) {
             saveLastState()
@@ -119,6 +122,22 @@ class MusicService : Service() {
             registerReceiver(noisyReceiver, filter)
             noisyReceiverRegistered = true
         }
+        mediaSession = MediaSession(this, "JoyMusicSession").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() { togglePlayPause() }
+                override fun onPause() { togglePlayPause() }
+                override fun onSkipToNext() { playNext(fromUser = true) }
+                override fun onSkipToPrevious() { playPrevious() }
+                override fun onSeekTo(pos: Long) { seekTo(pos.toInt()) }
+                override fun onStop() {
+                    saveLastState()
+                    stopPlayback()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            })
+            isActive = true
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -165,6 +184,7 @@ class MusicService : Service() {
         try {
             player?.seekTo(ms)
             saveLastState()
+            updateMediaSessionState()
         } catch (_: Exception) {
         }
     }
@@ -177,6 +197,7 @@ class MusicService : Service() {
                     it.playbackParams = PlaybackParams().setSpeed(speed)
                 }
             }
+            updateMediaSessionState()
         } catch (_: Exception) {
         }
     }
@@ -221,6 +242,7 @@ class MusicService : Service() {
         try {
             player?.release()
             player = MediaPlayer().apply {
+                setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -236,6 +258,8 @@ class MusicService : Service() {
                     playNext(fromUser = false)
                 }
             }
+            updateMediaSessionMetadata(song)
+            updateMediaSessionState()
             onStateChanged?.invoke()
         } catch (_: Exception) {
         }
@@ -251,6 +275,7 @@ class MusicService : Service() {
             player?.release()
             requestAudioFocus()
             player = MediaPlayer().apply {
+                setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -274,6 +299,8 @@ class MusicService : Service() {
                 start()
             }
             saveLastState()
+            updateMediaSessionMetadata(song)
+            updateMediaSessionState()
             showNotification(song)
             onStateChanged?.invoke()
         } catch (_: Exception) {
@@ -307,6 +334,7 @@ class MusicService : Service() {
                     }
                 }
             }
+            updateMediaSessionState()
             currentSong()?.let { showNotification(it) }
             onStateChanged?.invoke()
         } catch (_: Exception) {
@@ -320,6 +348,7 @@ class MusicService : Service() {
                 p.pause()
                 saveLastState()
                 schedulePauseTimeout()
+                updateMediaSessionState()
                 currentSong()?.let { showNotification(it) }
                 onStateChanged?.invoke()
             }
@@ -349,6 +378,7 @@ class MusicService : Service() {
             else {
                 saveLastState()
                 schedulePauseTimeout()
+                updateMediaSessionState()
                 currentSong()?.let { showNotification(it) }
                 onStateChanged?.invoke()
                 return
@@ -402,7 +432,36 @@ class MusicService : Service() {
         }
         player = null
         abandonAudioFocus()
+        updateMediaSessionState()
         onStateChanged?.invoke()
+    }
+
+    private fun updateMediaSessionMetadata(song: Song) {
+        mediaSession?.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, song.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, song.artist)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, song.durationMs)
+                .build()
+        )
+    }
+
+    private fun updateMediaSessionState() {
+        val playing = isPlaying()
+        val state = if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+        val actions = PlaybackState.ACTION_PLAY or
+            PlaybackState.ACTION_PAUSE or
+            PlaybackState.ACTION_PLAY_PAUSE or
+            PlaybackState.ACTION_SKIP_TO_NEXT or
+            PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+            PlaybackState.ACTION_SEEK_TO or
+            PlaybackState.ACTION_STOP
+        mediaSession?.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(actions)
+                .setState(state, currentPositionMs().toLong(), if (playing) playbackSpeed else 0f)
+                .build()
+        )
     }
 
     private fun showNotification(song: Song) {
@@ -410,8 +469,12 @@ class MusicService : Service() {
         val ch = NotificationChannel(
             CHANNEL_ID,
             "Music Player",
-            NotificationManager.IMPORTANCE_LOW
-        )
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
         mgr.createNotificationChannel(ch)
 
         val openIntent = PendingIntent.getActivity(
@@ -442,18 +505,26 @@ class MusicService : Service() {
         )
 
         val playing = isPlaying()
+        val playIcon = if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val playLabel = if (playing) "Pause" else "Play"
-        val statusText = if (playing) song.artist else "${song.artist} • পজড (১০ মি. পর বন্ধ হবে)"
+        val statusText = if (playing) song.artist else "${song.artist} • পজড"
+
+        val style = Notification.MediaStyle()
+            .setShowActionsInCompactView(0, 1, 2)
+        mediaSession?.let { style.setMediaSession(it.sessionToken) }
 
         val notif = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(song.title)
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(openIntent)
-            .addAction(Notification.Action.Builder(null, "Prev", prevIntent).build())
-            .addAction(Notification.Action.Builder(null, playLabel, playIntent).build())
-            .addAction(Notification.Action.Builder(null, "Next", nextIntent).build())
-            .addAction(Notification.Action.Builder(null, "✕", stopIntent).build())
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
+            .setStyle(style)
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous, "Prev", prevIntent).build())
+            .addAction(Notification.Action.Builder(playIcon, playLabel, playIntent).build())
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_next, "Next", nextIntent).build())
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent).build())
             .setOngoing(playing)
             .build()
 
@@ -473,6 +544,8 @@ class MusicService : Service() {
             noisyReceiverRegistered = false
         }
         stopPlayback()
+        mediaSession?.release()
+        mediaSession = null
         super.onDestroy()
     }
 }
