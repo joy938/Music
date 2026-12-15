@@ -72,7 +72,7 @@ class MusicService : Service() {
             abandonAudioFocus()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
-            onStateChanged?.invoke()
+            notifyStateChanged()
         }
     }
 
@@ -83,9 +83,9 @@ class MusicService : Service() {
                 if (sleepSecondsLeft <= 0) {
                     sleepSecondsLeft = 0
                     pauseIfPlaying()
-                    onStateChanged?.invoke()
+                    notifyStateChanged()
                 } else {
-                    onStateChanged?.invoke()
+                    notifyStateChanged()
                     handler.postDelayed(this, 1000L)
                 }
             }
@@ -140,10 +140,26 @@ class MusicService : Service() {
         }
     }
 
+    private fun notifyStateChanged() {
+        onStateChanged?.invoke()
+        MusicWidgetProvider.updateAll(this, currentSong(), isPlaying())
+    }
+
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val act = intent?.action
+        if ((act == ACTION_PLAY_PAUSE || act == ACTION_NEXT || act == ACTION_PREV) && playlist.isEmpty()) {
+            playlist = SongLoader.loadAll(this)
+            restoreLastSongIfIdle()
+            if (playlist.isEmpty()) {
+                showNotification(Song(0L, "Music", "কোনো গান নেই", 0L, 0L, android.net.Uri.EMPTY))
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
+        when (act) {
             ACTION_PLAY_PAUSE -> togglePlayPause()
             ACTION_NEXT -> playNext(fromUser = true)
             ACTION_PREV -> playPrevious()
@@ -214,13 +230,13 @@ class MusicService : Service() {
         if (sleepSecondsLeft > 0) {
             handler.postDelayed(sleepTickRunnable, 1000L)
         }
-        onStateChanged?.invoke()
+        notifyStateChanged()
     }
 
     fun cancelSleepTimer() {
         handler.removeCallbacks(sleepTickRunnable)
         sleepSecondsLeft = 0
-        onStateChanged?.invoke()
+        notifyStateChanged()
     }
 
     fun restoreLastSongIfIdle() {
@@ -260,7 +276,7 @@ class MusicService : Service() {
             }
             updateMediaSessionMetadata(song)
             updateMediaSessionState()
-            onStateChanged?.invoke()
+            notifyStateChanged()
         } catch (_: Exception) {
         }
     }
@@ -302,7 +318,7 @@ class MusicService : Service() {
             updateMediaSessionMetadata(song)
             updateMediaSessionState()
             showNotification(song)
-            onStateChanged?.invoke()
+            notifyStateChanged()
         } catch (_: Exception) {
         }
     }
@@ -336,7 +352,7 @@ class MusicService : Service() {
             }
             updateMediaSessionState()
             currentSong()?.let { showNotification(it) }
-            onStateChanged?.invoke()
+            notifyStateChanged()
         } catch (_: Exception) {
         }
     }
@@ -350,7 +366,7 @@ class MusicService : Service() {
                 schedulePauseTimeout()
                 updateMediaSessionState()
                 currentSong()?.let { showNotification(it) }
-                onStateChanged?.invoke()
+                notifyStateChanged()
             }
         } catch (_: Exception) {
         }
@@ -380,7 +396,7 @@ class MusicService : Service() {
                 schedulePauseTimeout()
                 updateMediaSessionState()
                 currentSong()?.let { showNotification(it) }
-                onStateChanged?.invoke()
+                notifyStateChanged()
                 return
             }
         }
@@ -433,7 +449,7 @@ class MusicService : Service() {
         player = null
         abandonAudioFocus()
         updateMediaSessionState()
-        onStateChanged?.invoke()
+        notifyStateChanged()
     }
 
     private fun updateMediaSessionMetadata(song: Song) {
@@ -536,6 +552,7 @@ class MusicService : Service() {
     }
 
     override fun onDestroy() {
+        MusicWidgetProvider.updateAll(this, null, false)
         saveLastState()
         handler.removeCallbacks(autoDismissRunnable)
         handler.removeCallbacks(sleepTickRunnable)

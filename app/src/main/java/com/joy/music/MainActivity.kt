@@ -13,6 +13,10 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.net.Uri
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -305,13 +309,31 @@ class MainActivity : Activity() {
             ivNowArt.setImageResource(android.R.drawable.ic_media_play)
         }
 
-        btnShuffle.setTextColor(Color.parseColor(if (s.isShuffle) cGreen() else cSubText()))
+        if (s.isShuffle) {
+            btnShuffle.background = roundBg("#10B981", 14, "#34D399")
+            btnShuffle.setTextColor(Color.WHITE)
+            btnShuffle.elevation = dp(4).toFloat()
+            btnShuffle.scaleX = 1.06f
+            btnShuffle.scaleY = 1.06f
+        } else {
+            btnShuffle.background = roundBg(cChipBg(), 14)
+            btnShuffle.setTextColor(Color.parseColor(cSubText()))
+            btnShuffle.elevation = 0f
+            btnShuffle.scaleX = 1.0f
+            btnShuffle.scaleY = 1.0f
+        }
         btnRepeat.text = when (s.repeatMode) {
             1 -> "🔁 All"
             2 -> "🔂 1"
             else -> "🔁 Off"
         }
-        btnRepeat.setTextColor(Color.parseColor(if (s.repeatMode > 0) cGreen() else cSubText()))
+        if (s.repeatMode > 0) {
+            btnRepeat.background = roundBg("#10B981", 14, "#34D399")
+            btnRepeat.setTextColor(Color.WHITE)
+        } else {
+            btnRepeat.background = roundBg(cChipBg(), 14)
+            btnRepeat.setTextColor(Color.parseColor(cSubText()))
+        }
         btnSpeed.text = "${s.playbackSpeed}x"
 
         val left = s.sleepSecondsLeft
@@ -349,6 +371,7 @@ class MainActivity : Activity() {
         val isFav = MusicStore.isFav(this, song.id)
         val inCustomPl = activeTab.startsWith("PL:")
         val opts = ArrayList<String>()
+        opts.add("✂️ কাটুন ও রিংটোন বানান")
         opts.add(if (isFav) "💔 ফেভারিট থেকে সরান" else "❤️ ফেভারিটে যোগ করুন")
         opts.add("➕ প্লেলিস্টে যোগ করুন")
         if (inCustomPl) opts.add("➖ এই প্লেলিস্ট থেকে সরান")
@@ -360,6 +383,7 @@ class MainActivity : Activity() {
             .setItems(opts.toTypedArray()) { _, which ->
                 val chosen = opts[which]
                 when {
+                    chosen.contains("কাটুন") -> showTrimmerDialog(song)
                     chosen.contains("ফেভারিট") -> {
                         val added = MusicStore.toggleFav(this, song.id)
                         Toast.makeText(this, if (added) "ফেভারিটে যোগ হয়েছে" else "ফেভারিট থেকে সরানো হয়েছে", Toast.LENGTH_SHORT).show()
@@ -406,6 +430,220 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             Toast.makeText(this, "শেয়ার করা যায়নি", Toast.LENGTH_SHORT).show()
         }
+    }
+
+
+    private fun showTrimmerDialog(song: Song) {
+        val totalMs = song.durationMs.coerceAtLeast(3000L).toInt()
+        var startMs = 0
+        var endMs = minOf(totalMs, 30_000)
+
+        if (musicService?.isPlaying() == true) {
+            musicService?.togglePlayPause()
+        }
+
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(8))
+        }
+
+        val tvClipInfo = makeText("", 13f, cGreen(), bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(10))
+        }
+        val tvStartLbl = makeText("", 13f, cText(), bold = true)
+        val sbStart = SeekBar(this).apply { max = totalMs; progress = startMs }
+        val tvEndLbl = makeText("", 13f, cText(), bold = true).apply { setPadding(0, dp(8), 0, 0) }
+        val sbEnd = SeekBar(this).apply { max = totalMs; progress = endMs }
+
+        fun refreshLabels() {
+            val sec = ((endMs - startMs) / 1000).coerceAtLeast(0)
+            tvStartLbl.text = "শুরু: ${formatTime(startMs.toLong())}"
+            tvEndLbl.text = "শেষ: ${formatTime(endMs.toLong())}"
+            tvClipInfo.text = "নির্বাচিত অংশ: $sec সেকেন্ড"
+        }
+        refreshLabels()
+
+        sbStart.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                startMs = p.coerceAtMost((endMs - 1000).coerceAtLeast(0))
+                if (sb != null && sb.progress != startMs) sb.progress = startMs
+                refreshLabels()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        sbEnd.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                endMs = p.coerceAtLeast((startMs + 1000).coerceAtMost(totalMs))
+                if (sb != null && sb.progress != endMs) sb.progress = endMs
+                refreshLabels()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        // Fine tune rows
+        val startFine = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        startFine.addView(makeChip("-১সে", cChipBg(), cText()) {
+            startMs = (startMs - 1000).coerceAtLeast(0)
+            sbStart.progress = startMs
+            refreshLabels()
+        }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+        startFine.addView(makeChip("+১সে", cChipBg(), cText()) {
+            startMs = (startMs + 1000).coerceAtMost((endMs - 1000).coerceAtLeast(0))
+            sbStart.progress = startMs
+            refreshLabels()
+        })
+
+        val endFine = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        endFine.addView(makeChip("-১সে", cChipBg(), cText()) {
+            endMs = (endMs - 1000).coerceAtLeast((startMs + 1000).coerceAtMost(totalMs))
+            sbEnd.progress = endMs
+            refreshLabels()
+        }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+        endFine.addView(makeChip("+১সে", cChipBg(), cText()) {
+            endMs = (endMs + 1000).coerceAtMost(totalMs)
+            sbEnd.progress = endMs
+            refreshLabels()
+        })
+
+        // Target type chips
+        var selectedTarget = AudioTrimmer.TargetType.RINGTONE
+        val targets = AudioTrimmer.TargetType.values()
+        val targetBtns = ArrayList<Button>()
+        val targetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        fun refreshTargetBtns() {
+            targetBtns.forEachIndexed { idx, b ->
+                val act = targets[idx] == selectedTarget
+                b.background = roundBg(if (act) "#10B981" else cChipBg(), 12)
+                b.setTextColor(Color.parseColor(if (act) "#FFFFFF" else cSubText()))
+            }
+        }
+        targets.forEachIndexed { idx, t ->
+            val b = Button(this).apply {
+                text = t.label
+                textSize = 10.5f
+                isAllCaps = false
+                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                setPadding(dp(7), dp(6), dp(7), dp(6))
+                setOnClickListener {
+                    selectedTarget = t
+                    refreshTargetBtns()
+                }
+            }
+            targetBtns.add(b)
+            targetRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                if (idx < targets.size - 1) rightMargin = dp(4)
+            })
+        }
+        refreshTargetBtns()
+
+        // Preview MediaPlayer
+        var previewMp: MediaPlayer? = null
+        var isPreviewing = false
+        val previewHandler = Handler(Looper.getMainLooper())
+        lateinit var btnPreview: Button
+        val previewTick = object : Runnable {
+            override fun run() {
+                val mp = previewMp
+                if (isPreviewing && mp != null) {
+                    try {
+                        if (mp.currentPosition >= endMs) {
+                            mp.seekTo(startMs)
+                        }
+                    } catch (_: Exception) {}
+                    previewHandler.postDelayed(this, 200)
+                }
+            }
+        }
+        fun stopPreview() {
+            isPreviewing = false
+            previewHandler.removeCallbacks(previewTick)
+            try { previewMp?.stop() } catch (_: Exception) {}
+            try { previewMp?.release() } catch (_: Exception) {}
+            previewMp = null
+            btnPreview.text = "▶ প্রিভিউ শুনুন"
+        }
+
+        btnPreview = makeChip("▶ প্রিভিউ শুনুন", "#0284C7", "#FFFFFF") {
+            if (isPreviewing) {
+                stopPreview()
+            } else {
+                try {
+                    val mp = MediaPlayer().apply {
+                        setDataSource(this@MainActivity, song.uri)
+                        prepare()
+                        seekTo(startMs)
+                        start()
+                    }
+                    previewMp = mp
+                    isPreviewing = true
+                    btnPreview.text = "⏸ প্রিভিউ থামান"
+                    previewHandler.post(previewTick)
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, "প্রিভিউ চালানো যায়নি", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        wrap.addView(tvClipInfo)
+        wrap.addView(tvStartLbl)
+        wrap.addView(sbStart)
+        wrap.addView(startFine)
+        wrap.addView(tvEndLbl)
+        wrap.addView(sbEnd)
+        wrap.addView(endFine)
+        wrap.addView(btnPreview, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        wrap.addView(targetRow)
+
+        fun executeSave(alsoSetDefault: Boolean) {
+            if (alsoSetDefault && selectedTarget.ringtoneType >= 0 && !Settings.System.canWrite(this)) {
+                Toast.makeText(this, "রিংটোন সেট করতে 'Modify system settings' চালু করুন", Toast.LENGTH_LONG).show()
+                startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+                return
+            }
+            stopPreview()
+            Toast.makeText(this, "অডিও কাটা হচ্ছে...", Toast.LENGTH_SHORT).show()
+            val tType = selectedTarget
+            val sMs = startMs.toLong()
+            val eMs = endMs.toLong()
+            Thread {
+                val savedUri = AudioTrimmer.trimAndSave(this, song.uri, "${song.title}_cut", sMs, eMs, tType)
+                runOnUiThread {
+                    if (savedUri == null) {
+                        Toast.makeText(this, "অডিও কাটা যায়নি", Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+                    if (alsoSetDefault && tType.ringtoneType >= 0) {
+                        try {
+                            RingtoneManager.setActualDefaultRingtoneUri(this, tType.ringtoneType, savedUri)
+                            Toast.makeText(this, "${tType.label} হিসেবে সেট হয়েছে!", Toast.LENGTH_LONG).show()
+                        } catch (_: Exception) {
+                            Toast.makeText(this, "সেভ হয়েছে, তবে ডিফল্ট সেট করা যায়নি", Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        Toast.makeText(this, "${tType.label} ফোল্ডারে সেভ হয়েছে!", Toast.LENGTH_LONG).show()
+                    }
+                    if (tType == AudioTrimmer.TargetType.MUSIC) loadSongs()
+                }
+            }.start()
+        }
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("✂️ ${song.title}")
+            .setView(wrap)
+            .setPositiveButton("🔔 সেভ ও সেট") { _, _ -> executeSave(true) }
+            .setNeutralButton("💾 শুধু সেভ") { _, _ -> executeSave(false) }
+            .setNegativeButton("বাতিল", null)
+            .create()
+        dlg.setOnDismissListener { stopPreview() }
+        dlg.show()
     }
 
     private fun confirmDeleteSong(song: Song) {
@@ -605,6 +843,7 @@ class MainActivity : Activity() {
         btnShuffle = makeChip("🔀", cChipBg(), cSubText()) {
             val s = musicService ?: return@makeChip
             s.isShuffle = !s.isShuffle
+            Toast.makeText(this, if (s.isShuffle) "এলোমেলো (Shuffle) চালু" else "সিরিয়াল অনুযায়ী চলবে", Toast.LENGTH_SHORT).show()
             syncPlayerUi()
         }
         btnPrev = makeChip("⏮", cChipBg(), cText()) {
