@@ -54,15 +54,15 @@ class MainActivity : Activity() {
     private var pendingDeleteSong: Song? = null
 
     private var isLightTheme = false
-    private fun cPage() = if (isLightTheme) "#F8FAFC" else "#0D1117"
-    private fun cCard() = if (isLightTheme) "#FFFFFF" else "#161B22"
-    private fun cStroke() = if (isLightTheme) "#CBD5E1" else "#30363D"
-    private fun cRowStroke() = if (isLightTheme) "#E2E8F0" else "#21262D"
-    private fun cActiveBg() = if (isLightTheme) "#ECFDF5" else "#132A24"
+    private fun cPage() = if (isLightTheme) "#F8FAFC" else "#000000"
+    private fun cCard() = if (isLightTheme) "#FFFFFF" else "#0D1117"
+    private fun cStroke() = if (isLightTheme) "#CBD5E1" else "#21262D"
+    private fun cRowStroke() = if (isLightTheme) "#E2E8F0" else "#161B22"
+    private fun cActiveBg() = if (isLightTheme) "#ECFDF5" else "#0A221C"
     private fun cText() = if (isLightTheme) "#0F172A" else "#F8FAFC"
     private fun cSubText() = if (isLightTheme) "#475569" else "#94A3B8"
-    private fun cMuted() = if (isLightTheme) "#64748B" else "#8B949E"
-    private fun cChipBg() = if (isLightTheme) "#E2E8F0" else "#1F2937"
+    private fun cMuted() = if (isLightTheme) "#64748B" else "#6E7681"
+    private fun cChipBg() = if (isLightTheme) "#E2E8F0" else "#161B22"
     private fun cGreen() = if (isLightTheme) "#059669" else "#34D399"
     private fun cAmber() = if (isLightTheme) "#D97706" else "#FBBF24"
 
@@ -73,6 +73,7 @@ class MainActivity : Activity() {
 
     private lateinit var tvCount: TextView
     private lateinit var btnSort: Button
+    private lateinit var btnQueue: Button
     private lateinit var searchBox: EditText
     private lateinit var playlistBar: LinearLayout
     private lateinit var listView: ListView
@@ -345,7 +346,31 @@ class MainActivity : Activity() {
             btnSleep.text = "🌙"
             btnSleep.setTextColor(Color.parseColor(cSubText()))
         }
+        val qSize = s.upNextQueue.size
+        btnQueue.text = if (qSize > 0) "🧾 $qSize" else "🧾 কিউ"
+        btnQueue.setTextColor(Color.parseColor(if (qSize > 0) cGreen() else cSubText()))
         adapter.notifyDataSetChanged()
+    }
+
+    private fun showQueueDialog() {
+        val s = musicService ?: return
+        val q = s.upNextQueue
+        if (q.isEmpty()) {
+            Toast.makeText(this, "কিউ খালি — যেকোনো গানে লং-প্রেস করে 'Play Next' বা 'Add to Queue' দিন", Toast.LENGTH_LONG).show()
+            return
+        }
+        val names = q.mapIndexed { idx, song -> "${idx + 1}. ${song.title}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("প্লে কিউ (${q.size}টি গান)")
+            .setItems(names) { _, which ->
+                s.playFromQueue(which)
+            }
+            .setNeutralButton("সব মুছুন") { _, _ ->
+                s.clearQueue()
+                Toast.makeText(this, "কিউ পরিষ্কার করা হয়েছে", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("বন্ধ", null)
+            .show()
     }
 
     private fun showCreatePlaylistDialog() {
@@ -371,6 +396,8 @@ class MainActivity : Activity() {
         val isFav = MusicStore.isFav(this, song.id)
         val inCustomPl = activeTab.startsWith("PL:")
         val opts = ArrayList<String>()
+        opts.add("⏭ এর পরে বাজান (Play Next)")
+        opts.add("➕ কিউতে যোগ করুন (Add to Queue)")
         opts.add("✂️ কাটুন ও রিংটোন বানান")
         opts.add(if (isFav) "💔 ফেভারিট থেকে সরান" else "❤️ ফেভারিটে যোগ করুন")
         opts.add("➕ প্লেলিস্টে যোগ করুন")
@@ -383,6 +410,14 @@ class MainActivity : Activity() {
             .setItems(opts.toTypedArray()) { _, which ->
                 val chosen = opts[which]
                 when {
+                    chosen.contains("Play Next") -> {
+                        musicService?.playNextInQueue(song)
+                        Toast.makeText(this, "এর পরেই বাজবে: ${song.title}", Toast.LENGTH_SHORT).show()
+                    }
+                    chosen.contains("Add to Queue") -> {
+                        musicService?.addToQueue(song)
+                        Toast.makeText(this, "কিউতে যোগ হয়েছে: ${song.title}", Toast.LENGTH_SHORT).show()
+                    }
                     chosen.contains("কাটুন") -> showTrimmerDialog(song)
                     chosen.contains("ফেভারিট") -> {
                         val added = MusicStore.toggleFav(this, song.id)
@@ -692,8 +727,10 @@ class MainActivity : Activity() {
         )
         tvCount = makeText("0 টি", 12f, cSubText())
         top.addView(tvCount)
+        btnQueue = makeChip("🧾 কিউ", cCard(), cSubText()) { showQueueDialog() }
+        top.addView(btnQueue, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
         val btnTheme = makeChip(if (isLightTheme) "🌙" else "☀️", cCard(), cText()) { toggleTheme() }
-        top.addView(btnTheme, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+        top.addView(btnTheme, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         btnSort = makeChip("A-Z", cCard(), cSubText()) {
             sortMode = (sortMode + 1) % 3
             applySortAndFilter()

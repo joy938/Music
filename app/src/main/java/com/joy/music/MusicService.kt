@@ -19,6 +19,7 @@ import android.media.PlaybackParams
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Binder
+import android.view.KeyEvent
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -56,10 +57,32 @@ class MusicService : Service() {
     private var focusRequest: AudioFocusRequest? = null
 
     var playlist: List<Song> = emptyList()
+    val upNextQueue: MutableList<Song> = ArrayList()
     var currentIndex: Int = -1
     var isShuffle: Boolean = false
     var repeatMode: Int = 0 // 0 = off, 1 = all, 2 = one
     var playbackSpeed: Float = 1.0f
+
+    private var fadeRunnable: Runnable? = null
+    private var isDucked = false
+    private var headsetClickCount = 0
+    private val headsetClickRunnable = Runnable {
+        val count = headsetClickCount
+        headsetClickCount = 0
+        when (count) {
+            1 -> togglePlayPause()
+            2 -> playNext(fromUser = true)
+            else -> if (count >= 3) playPrevious()
+        }
+    }
+    private val saveProgressRunnable = object : Runnable {
+        override fun run() {
+            if (isPlaying()) {
+                saveLastState()
+                handler.postDelayed(this, 3000L)
+            }
+        }
+    }
 
     var sleepSecondsLeft: Int = 0
         private set
@@ -99,10 +122,12 @@ class MusicService : Service() {
                 pauseIfPlaying()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                try { player?.setVolume(0.25f, 0.25f) } catch (_: Exception) {}
+                isDucked = true
+                fadeVolume(1.0f, 0.25f, 120L)
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                try { player?.setVolume(1.0f, 1.0f) } catch (_: Exception) {}
+                isDucked = false
+                fadeVolume(0.25f, 1.0f, 180L)
             }
         }
     }
@@ -124,8 +149,46 @@ class MusicService : Service() {
         }
         mediaSession = MediaSession(this, "JoyMusicSession").apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() { togglePlayPause() }
-                override fun onPause() { togglePlayPause() }
+                override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                    val ke = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                    }
+                    if (ke != null && ke.action == KeyEvent.ACTION_DOWN) {
+                        when (ke.keyCode) {
+                            KeyEvent.KEYCODE_HEADSETHOOK,
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                                if (ke.repeatCount == 0) {
+                                    headsetClickCount++
+                                    handler.removeCallbacks(headsetClickRunnable)
+                                    handler.postDelayed(headsetClickRunnable, 360L)
+                                }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                                playNext(fromUser = true)
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                                playPrevious()
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                if (!isPlaying()) togglePlayPause()
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                                if (isPlaying()) togglePlayPause()
+                                return true
+                            }
+                        }
+                    }
+                    return super.onMediaButtonEvent(mediaButtonIntent)
+                }
+                override fun onPlay() { if (!isPlaying()) togglePlayPause() }
+                override fun onPause() { if (isPlaying()) togglePlayPause() }
                 override fun onSkipToNext() { playNext(fromUser = true) }
                 override fun onSkipToPrevious() { playPrevious() }
                 override fun onSeekTo(pos: Long) { seekTo(pos.toInt()) }
@@ -239,6 +302,86 @@ class MusicService : Service() {
         notifyStateChanged()
     }
 
+    private fun cancelFade() {
+        fadeRunnable?.let { handler.removeCallbacks(it) }
+        fadeRunnable = null
+    }
+
+    private fun fadeVolume(fromVol: Float, toVol: Float, durationMs: Long, onDone: (() -> Unit)? = null) {
+        cancelFade()
+        val p = player
+        if (p == null) {
+            onDone?.invoke()
+            return
+        }
+        val steps = (durationMs / 25L).coerceAtLeast(1).toInt()
+        var currentStep = 0
+        try { p.setVolume(fromVol, fromVol) } catch (_: Exception) {}
+        val r = object : Runnable {
+            override fun run() {
+                val mp = player ?: run {
+                    onDone?.invoke()
+                    return
+                }
+                currentStep++
+                val frac = (currentStep.toFloat() / steps).coerceIn(0f, 1f)
+                val v = fromVol + (toVol - fromVol) * frac
+                try { mp.setVolume(v, v) } catch (_: Exception) {}
+                if (currentStep < steps) {
+                    handler.postDelayed(this, 25L)
+                } else {
+                    fadeRunnable = null
+                    onDone?.invoke()
+                }
+            }
+        }
+        fadeRunnable = r
+        handler.post(r)
+    }
+
+    private fun startProgressSaver() {
+        handler.removeCallbacks(saveProgressRunnable)
+        handler.postDelayed(saveProgressRunnable, 3000L)
+    }
+
+    fun playNextInQueue(song: Song) {
+        upNextQueue.removeAll { it.id == song.id }
+        upNextQueue.add(0, song)
+        notifyStateChanged()
+    }
+
+    fun addToQueue(song: Song) {
+        upNextQueue.removeAll { it.id == song.id }
+        upNextQueue.add(song)
+        notifyStateChanged()
+    }
+
+    fun removeFromQueue(index: Int) {
+        if (index in upNextQueue.indices) {
+            upNextQueue.removeAt(index)
+            notifyStateChanged()
+        }
+    }
+
+    fun clearQueue() {
+        upNextQueue.clear()
+        notifyStateChanged()
+    }
+
+    fun playFromQueue(index: Int) {
+        if (index !in upNextQueue.indices) return
+        val song = upNextQueue.removeAt(index)
+        val idxInPl = playlist.indexOfFirst { it.id == song.id }
+        if (idxInPl >= 0) {
+            playSong(idxInPl)
+        } else {
+            val mut = playlist.toMutableList()
+            mut.add(song)
+            playlist = mut
+            playSong(mut.lastIndex)
+        }
+    }
+
     fun restoreLastSongIfIdle() {
         if (player != null || playlist.isEmpty()) return
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -309,11 +452,14 @@ class MusicService : Service() {
                     } catch (_: Exception) {
                     }
                 }
+                setVolume(0f, 0f)
                 setOnCompletionListener {
                     playNext(fromUser = false)
                 }
                 start()
             }
+            fadeVolume(0f, if (isDucked) 0.25f else 1.0f, 240L)
+            startProgressSaver()
             saveLastState()
             updateMediaSessionMetadata(song)
             updateMediaSessionState()
@@ -335,13 +481,23 @@ class MusicService : Service() {
         }
         try {
             if (p.isPlaying) {
-                p.pause()
-                saveLastState()
-                schedulePauseTimeout()
+                handler.removeCallbacks(saveProgressRunnable)
+                fadeVolume(if (isDucked) 0.25f else 1.0f, 0f, 180L) {
+                    try {
+                        p.pause()
+                        p.setVolume(1.0f, 1.0f)
+                    } catch (_: Exception) {}
+                    saveLastState()
+                    schedulePauseTimeout()
+                    updateMediaSessionState()
+                    currentSong()?.let { showNotification(it) }
+                    notifyStateChanged()
+                }
+                return
             } else {
                 handler.removeCallbacks(autoDismissRunnable)
                 requestAudioFocus()
-                p.setVolume(1.0f, 1.0f)
+                p.setVolume(0f, 0f)
                 p.start()
                 if (playbackSpeed != 1.0f) {
                     try {
@@ -349,6 +505,8 @@ class MusicService : Service() {
                     } catch (_: Exception) {
                     }
                 }
+                fadeVolume(0f, if (isDucked) 0.25f else 1.0f, 220L)
+                startProgressSaver()
             }
             updateMediaSessionState()
             currentSong()?.let { showNotification(it) }
@@ -378,11 +536,15 @@ class MusicService : Service() {
     }
 
     fun playNext(fromUser: Boolean) {
-        if (playlist.isEmpty()) return
         if (!fromUser && repeatMode == 2 && currentIndex in playlist.indices) {
             playSong(currentIndex)
             return
         }
+        if (upNextQueue.isNotEmpty()) {
+            playFromQueue(0)
+            return
+        }
+        if (playlist.isEmpty()) return
         val nextIdx = if (isShuffle && playlist.size > 1) {
             var r = (playlist.indices).random()
             while (r == currentIndex) r = (playlist.indices).random()
@@ -441,6 +603,8 @@ class MusicService : Service() {
     }
 
     private fun stopPlayback() {
+        cancelFade()
+        handler.removeCallbacks(saveProgressRunnable)
         try {
             player?.stop()
             player?.release()
@@ -554,6 +718,9 @@ class MusicService : Service() {
     override fun onDestroy() {
         MusicWidgetProvider.updateAll(this, null, false)
         saveLastState()
+        cancelFade()
+        handler.removeCallbacks(saveProgressRunnable)
+        handler.removeCallbacks(headsetClickRunnable)
         handler.removeCallbacks(autoDismissRunnable)
         handler.removeCallbacks(sleepTickRunnable)
         if (noisyReceiverRegistered) {
